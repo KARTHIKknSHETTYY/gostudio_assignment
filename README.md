@@ -1,66 +1,48 @@
 # Imagine Studio
 
-A creative chat for text-to-image and text-to-video generation using the official Magic Hour Node SDK.
+Imagine Studio turns short prompts into images, then lets users refine a result in the same conversation. The Next.js server uses the official fal Agent SDK from `@fal-ai/client@1.11.0-alpha.4`.
 
-## Prerequisites
+## Run locally
 
-- Node.js 22.22 or later and npm
-- A Magic Hour account and API key
+Use Node.js 22.22 or later. Install dependencies with `npm ci` and create an ignored `.env.local` next to `package.json`.
 
-## Setup
-
-1. Open a terminal in the project directory and install the pinned dependencies with `npm ci`.
-2. Create a key in the [Magic Hour Developer Hub](https://magichour.ai/developer?tab=api-keys).
-3. Create `.env.local` next to `package.json` and set the required environment variable.
-
-   ```env
-   MAGIC_HOUR_API_KEY=your_magic_hour_api_key
-   ```
-
-| Environment variable | Required | Purpose |
-| --- | --- | --- |
-| `MAGIC_HOUR_API_KEY` | Yes | Authenticates server-side Magic Hour requests. |
-
-`.env.local` is ignored by Git. Restart the server after changing the key.
-
-## Run the app
-
-```sh
-npm run dev
+```env
+FAL_KEY=your_assignment_key
+REVIEWER_LOGIN_ID=reviewer
+REVIEWER_PASSWORD=replace_with_a_strong_unique_password
 ```
 
-Open http://127.0.0.1:3000 or the local URL printed in the terminal.
+Run `npm run dev`, open http://127.0.0.1:3000, and enter the reviewer credentials in your browser’s sign-in dialog. Start with a sample or enter a short image brief. Review any question or approval from fal. Select **Edit this image** on a result to request a specific change. Image generation may use credits. Video belongs to Version 2.
 
-Choose **Image** or **Video** in the composer, describe what you want, and select **Create**. You can also pick an example to fill in a short prompt and select the matching format. Image requests generate one 640px Z-Image Turbo still. Video requests generate a three-second 480p LTX 2.5 clip. Sending a request may deduct Magic Hour credits. Check pricing and your plan before testing.
+## How it works
 
-## Request lifecycle
+1. The browser sends a brief to `app/api/agent/route.ts`. The route checks the login and origin before using the server-only key.
+2. `lib/agent.ts` creates the response with a command ID, then streams snapshots of that same response. It requests review before generation.
+3. The chat displays approvals, clarification questions, and image outputs. A reply resumes the existing response. Edits pass the original image’s fal artifact ID and conversation ID. **Resume response** reconnects after an interruption without starting a new job.
 
-The Next.js route uses Magic Hour's Node SDK to submit one project and poll its status. It streams status updates and the resulting HTTPS media link into the chat. Project links may expire. Magic Hour can continue processing after the browser disconnects, so check the existing project in the Developer Hub before resubmitting. Chat history is held in memory until refresh.
+The image flow prefers FLUX Schnell for new images through structured SDK settings. For edits, fal selects a compatible model from the catalog available to the assignment key. The app sends the user's creative brief as entered, and the key’s endpoint restrictions enforce the approved catalog. Chat history lasts until a refresh.
 
-The server keeps the key out of browser code and binds to loopback for local use. Prompts and generated media are processed by Magic Hour. Public hosting needs access controls and spending limits. This integration uses Magic Hour's generation SDK and would need approval as a substitute for the assignment's required fal Agent SDK.
+## Deploy on Vercel
 
-## Checks
+Import this repository as a Next.js project and set all three environment variables in **Settings → Environment Variables** for Production. Use a unique reviewer password and a server-side `FAL_KEY`. Deploy over HTTPS. Verify that an unauthenticated visit challenges for credentials, that the correct credentials open the app, and that the API rejects unauthenticated calls. Share the production URL, reviewer login ID, and reviewer password privately with GoStudio. [Vercel environment variables](https://vercel.com/docs/environment-variables)
+
+## Demo outline
+
+Record one real workflow on the hosted app. Sign in without showing the credentials, use a brief like “A studio photo of a blue ceramic mug on a sandstone stand,” show the review step and the rendered image, then request a warmer background. Explain why Version 1 prioritizes short prompts, progress, and a single edit over video and saved projects. Share the recording link alongside the hosted URL and reviewer credentials.
+
+## Checks and references
 
 ```sh
 npm test
 npm run lint
 npm run build
-npm run typecheck
 ```
 
-Tests mock Magic Hour HTTP responses and require neither an API key nor credits.
+Tests use simulated SDK responses and consume no credits.
 
-## Run a production build locally
-
-```sh
-npm run build
-npm start
-```
-
-Open http://127.0.0.1:3000. Stop the development server first if it is using that port.
-
-## Official documentation
-
-- [Magic Hour SDK quickstart](https://docs.magichour.ai/get-started/quick-start)
-- [Text-to-image](https://docs.magichour.ai/tools/image/image-generator)
-- [Text-to-video](https://docs.magichour.ai/tools/video/text-to-video)
+- [Quickstart](https://fal.ai/docs/documentation/agent/sdk/quickstart)
+- [SDK overview](https://fal.ai/docs/documentation/agent/sdk)
+- [Configuration](https://fal.ai/docs/documentation/agent/sdk/configuration)
+- [Responses and recovery](https://fal.ai/docs/documentation/agent/sdk/responses)
+- [Questions and approvals](https://fal.ai/docs/documentation/agent/sdk/inputs)
+- [Media](https://fal.ai/docs/documentation/agent/sdk/media)

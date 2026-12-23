@@ -1,5 +1,5 @@
 import Image from "next/image";
-import { ArrowUpRight, Film, ImageIcon } from "lucide-react";
+import { ArrowUpRight, ImageIcon } from "lucide-react";
 
 const examples = [
   {
@@ -22,21 +22,20 @@ const examples = [
     prompt: "A studio photo of a blue mug on a sandstone stand.",
   },
   {
-    title: "Nature video",
+    title: "Nature landscape",
     image: "/examples/motion.webp",
     alt: "An aerial view of a winding river through a misty evergreen forest",
-    prompt: "Glide over a winding forest river at sunrise.",
-    video: true,
+    prompt: "An aerial view of a winding forest river at sunrise.",
   },
 ];
 
-export function StarterGallery({ onSelect }: { onSelect: (prompt: string, mode: "image" | "video") => void }) {
+export function StarterGallery({ onSelect }: { onSelect: (prompt: string) => void }) {
   return (
     <div className="py-2 sm:py-4">
       <div className="mb-8 max-w-2xl">
-        <h1 className="text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">Create images and short videos with AI</h1>
+        <h1 className="text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">Create and refine images with AI</h1>
         <p className="mt-3 max-w-lg text-pretty leading-relaxed text-gray-300">
-          Choose Image or Video, describe what you want in a few words, and select Create. Your result will appear here.
+          Describe an image in a few words. Once it appears here, select Edit this image to change it.
         </p>
       </div>
       <section aria-labelledby="examples-heading">
@@ -46,16 +45,15 @@ export function StarterGallery({ onSelect }: { onSelect: (prompt: string, mode: 
         </div>
         <div className="grid grid-cols-1 gap-3 min-[400px]:grid-cols-2 lg:grid-cols-4">
           {examples.map((example) => {
-            const Icon = example.video ? Film : ImageIcon;
             return (
-              <button key={example.title} type="button" onClick={() => onSelect(example.prompt, example.video ? "video" : "image")}
+              <button key={example.title} type="button" onClick={() => onSelect(example.prompt)}
                 className="group flex h-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#181b22] text-left transition-colors hover:border-violet-400/70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-400">
                 <div className="relative aspect-[3/2] w-full overflow-hidden bg-[#211c2d]">
                   <Image src={example.image} alt={example.alt} fill sizes="(min-width: 1024px) 250px, (min-width: 400px) 46vw, 90vw"
                     loading={example.eager ? "eager" : "lazy"}
                     className="object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-105" />
                   <span className="absolute bottom-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-[#0b0d10]/90 px-2.5 py-1 text-xs font-medium text-white">
-                    <Icon aria-hidden="true" className="size-3.5" /> {example.video ? "Video still" : "Image"}
+                    <ImageIcon aria-hidden="true" className="size-3.5" /> Image
                   </span>
                 </div>
                 <div className="flex flex-1 flex-col gap-1.5 p-3.5">

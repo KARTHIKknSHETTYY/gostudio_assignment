@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Imagine Studio",
-  description: "Create images and videos in conversation with Imagine Studio.",
+  description: "Create and refine images in conversation with Imagine Studio.",
 };
 
 export default function Layout({ children }: Readonly<{ children: React.ReactNode }>) {

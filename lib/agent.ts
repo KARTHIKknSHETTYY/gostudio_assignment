@@ -1,88 +1,93 @@
-import { setTimeout as wait } from "node:timers/promises";
-import { ApiError, type Client } from "magic-hour";
+import { AgentRequestError, isAgentStopped, type AgentClient, type AgentInputRequest, type AgentResponseView } from "@fal-ai/client";
 import { z } from "zod";
 
-export const creativeRequest = z.object({
-  prompt: z.string().trim().min(1).max(4000),
-  mode: z.enum(["auto", "image", "video"]).default("auto"),
-});
-export type CreativeMode = z.infer<typeof creativeRequest>["mode"];
+const id = z.string().regex(/^[\w-]{1,200}$/);
+const commandId = z.uuid();
+const answer = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("approval"), decision: z.enum(["approve", "reject"]) }),
+  z.object({ kind: z.literal("answers"), answers: z.array(z.object({
+    question_id: id, selected_option_ids: z.array(id).max(20), text: z.string().trim().min(1).max(2000).optional(),
+  })).min(1).max(20) }),
+]);
+export const creativeRequest = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("create"), prompt: z.string().trim().min(1).max(4000),
+    commandId, conversationId: id.optional(), artifactId: id.optional() })
+    .refine((value) => !value.artifactId || value.conversationId),
+  z.object({ action: z.literal("answer"), responseId: id, inputId: id, commandId, answer }),
+  z.object({ action: z.literal("observe"), responseId: id }),
+]);
+export type CreativeRequest = z.infer<typeof creativeRequest>;
+
 export type CreativeSnapshot = {
-  phase: "running" | "finished";
+  phase: "running" | "finished" | "waiting";
+  status: AgentResponseView["status"];
   text: string;
   activity?: string;
-  projectId?: string;
-  media: Array<{ kind: "image" | "video"; url: string }>;
+  responseId: string;
+  conversationId: string;
+  pending: AgentInputRequest[];
+  media: Array<{ id: string; url: string }>;
 };
 
-class ProjectError extends Error {}
-
-function downloadUrl(value: string) {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  return url.protocol === "https:" && !url.username && !url.password;
+export function normalizeResponse(response: AgentResponseView): CreativeSnapshot {
+  const media = response.artifacts.flatMap((artifact) => {
+    const file = artifact.files?.find(({ mime_type, url }) =>
+      mime_type.startsWith("image/") && /^https:\/\//i.test(url),
+    );
+    return file ? [{ id: artifact.id, url: file.url }] : [];
+  });
+  return {
+    phase: response.fal.phase === "waiting_for_input" ? "waiting" : isAgentStopped(response) ? "finished" : "running",
+    status: response.status,
+    text: response.output_text,
+    activity: response.fal.phase === "queued" ? "Queued at fal…" : "fal Agent is working…",
+    responseId: response.id,
+    conversationId: response.fal.conversation_id,
+    pending: response.pending_inputs.filter(({ status }) => status === "pending"),
+    media,
+  };
 }
 
 export async function streamCreativeTurn(
-  { prompt, mode }: z.infer<typeof creativeRequest>,
-  client: Client,
+  request: CreativeRequest,
+  client: AgentClient,
   signal: AbortSignal,
   send: (snapshot: CreativeSnapshot) => void,
 ) {
-  const video = mode === "video" || (mode === "auto" && /\b(?:video|moving clip)\b/i.test(prompt));
-  const kind = video ? "video" : "image";
-  const once = { retries: { maxRetries: 0 } };
-  signal.throwIfAborted();
-  send({ phase: "running", text: "", activity: "Submitting to Magic Hour…", media: [] });
-  const { id } = video
-    ? await client.v1.textToVideo.create({
-      name: "Imagine Studio video", model: "ltx-2.5", endSeconds: 3, aspectRatio: "16:9",
-      resolution: "480p", audio: false, style: { prompt },
-    }, once)
-    : await client.v1.aiImageGenerator.create({
-      name: "Imagine Studio image", model: "z-image-turbo", imageCount: 1, aspectRatio: "1:1",
-      resolution: "640px", style: { prompt, tool: "ai-photo-generator" },
-    }, once);
-
-  let activity = "Project accepted by Magic Hour…";
-  const publish = () => send({ phase: "running", text: "", projectId: id, activity, media: [] });
-  publish();
-  const projects = video ? client.v1.videoProjects : client.v1.imageProjects;
-  while (true) {
-    signal.throwIfAborted();
-    const project = await projects.get({ id });
-    signal.throwIfAborted();
-    if (project.status === "complete") {
-      const file = project.downloads.find(({ url }) => downloadUrl(url));
-      if (!file) throw new ProjectError("Magic Hour completed this project without a usable download link.");
-      send({
-        phase: "finished", text: `Your ${kind} is ready.`, projectId: id,
-        media: [{ kind, url: file.url }],
-      });
-      return;
-    }
-    if (project.status === "error") throw new ProjectError("Magic Hour could not render this project.");
-    if (project.status === "canceled" || project.status === "draft") {
-      throw new ProjectError(`Magic Hour reports that this project is ${project.status}.`);
-    }
-    const status = project.status === "queued" ? "Queued at Magic Hour…" : `Magic Hour is generating your ${kind}…`;
-    if (status !== activity) {
-      activity = status;
-      publish();
-    }
-    await wait(2500, undefined, { signal });
+  const options = { signal, timeoutMs: 30_000 };
+  let initial: AgentResponseView;
+  if (request.action === "create") {
+    initial = await client.responses.create({
+      conversation: request.conversationId,
+      input: request.artifactId ? [{ role: "user", content: [
+        { type: "input_text", text: request.prompt },
+        { type: "fal.input_artifact", artifact_id: request.artifactId },
+      ] }] : request.prompt,
+      fal: { on_ambiguity: "ask", generation_settings_overrides: {
+        reviewBeforeGenerating: true,
+        ...(request.artifactId ? {} : { preferredModels: { "text-to-image": "fal-ai/flux/schnell" } }),
+      } },
+    }, { ...options, idempotencyKey: request.commandId });
+  } else if (request.action === "answer") {
+    initial = await client.responses.answer(request.responseId, {
+      input_request_id: request.inputId, answer: request.answer,
+    }, { ...options, idempotencyKey: request.commandId });
+  } else {
+    initial = await client.responses.retrieve(request.responseId, options);
+  }
+  send(normalizeResponse(initial));
+  if (isAgentStopped(initial)) return;
+  for await (const snapshot of client.responses.stream(initial.id, { signal, timeoutMs: 270_000 })) {
+    if (snapshot.fal.sequence_number > initial.fal.sequence_number) send(normalizeResponse(snapshot));
+    if (isAgentStopped(snapshot)) return;
   }
 }
 
 export function creativeError(error: unknown) {
-  if (error instanceof ProjectError) return error.message;
-  if (error instanceof ApiError) {
-    const { status } = error.response;
-    if (status === 401) return "Magic Hour rejected the API key. Check MAGIC_HOUR_API_KEY in .env.local.";
-    if (status === 402) return "Your Magic Hour account has insufficient credits for this request.";
-    if (status === 403) return "Magic Hour denied this request. Check the API key, account plan, and credits.";
-    if (status === 429) return "Magic Hour is rate limiting requests. Wait before checking the project.";
-    if (status === 400 || status === 422) return "Magic Hour rejected the prompt or generation settings.";
+  if (error instanceof AgentRequestError) {
+    if (error.status === 401 || error.status === 403) return "fal denied Agent access. Check the assignment key, Agent permissions, and generation settings access.";
+    if (error.status === 402) return "The fal account has insufficient credits.";
+    if (error.status === 429) return "fal is rate limiting requests. Check the existing response before retrying.";
   }
-  return "The Magic Hour request could not be completed. Check your Developer Hub for an existing project before trying again.";
+  return "The fal connection was interrupted. Resume the existing response if it was accepted.";
 }

@@ -1,62 +1,76 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import test from "node:test";
-import { Client } from "magic-hour";
-import { creativeError, creativeRequest, streamCreativeTurn } from "../lib/agent.ts";
+import { creativeRequest, streamCreativeTurn } from "../lib/agent.ts";
+import { protect } from "../lib/access.ts";
 
-async function mockApi(context, respond) {
-  const requests = [];
-  const server = createServer(async (request, response) => {
-    let body = "";
-    for await (const chunk of request) body += chunk;
-    requests.push({ method: request.method, path: request.url, auth: request.headers.authorization,
-      body: body ? JSON.parse(body) : undefined });
-    const [status, payload] = respond(request);
-    response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(payload));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  context.after(() => new Promise((resolve) => server.close(resolve)));
-  return { client: new Client({ token: "test-key", baseUrl: `http://127.0.0.1:${server.address().port}` }), requests };
-}
+const signal = new AbortController().signal;
+const initial = {
+  id: "response-1", status: "queued", output_text: "", pending_inputs: [], artifacts: [],
+  fal: { phase: "queued", conversation_id: "conversation-1", sequence_number: 1 },
+};
+const finished = {
+  ...initial, status: "completed", output_text: "Your image is ready.",
+  artifacts: [{ id: "image-1", files: [{ url: "https://media.example/image.png", mime_type: "image/png" }] }],
+  fal: { ...initial.fal, phase: "finished", sequence_number: 2 },
+};
 
-test("rejects empty prompts and invalid output modes", () => {
-  assert.equal(creativeRequest.safeParse({ prompt: " " }).success, false);
-  assert.equal(creativeRequest.safeParse({ prompt: "A forest", mode: "edit" }).success, false);
+test("generation requests use one fal response and preserve the conversation", async () => {
+  const commandId = crypto.randomUUID();
+  const request = creativeRequest.parse({ action: "create", prompt: "A mug", commandId, conversationId: "conversation-1" });
+  const snapshots = [];
+  const client = { responses: {
+    async create(payload, options) {
+      assert.equal(payload.conversation, "conversation-1");
+      assert.equal(payload.fal.generation_settings_overrides.reviewBeforeGenerating, true);
+      assert.equal(payload.input, "A mug");
+      assert.equal(payload.fal.generation_settings_overrides.preferredModels["text-to-image"], "fal-ai/flux/schnell");
+      assert.equal(options.idempotencyKey, commandId);
+      return initial;
+    },
+    async *stream(id) { assert.equal(id, "response-1"); yield initial; yield finished; },
+  } };
+  await streamCreativeTurn(request, client, signal, (snapshot) => snapshots.push(snapshot));
+  assert.equal(snapshots.length, 2);
+  assert.equal(snapshots[1].media[0].id, "image-1");
 });
 
-for (const kind of ["image", "video"]) {
-  test(`generates a Magic Hour ${kind} through the real SDK with mocked HTTP`, async (context) => {
-    const video = kind === "video";
-    const url = video ? "https://example.com/result.mp4" : "https://example.com/result.png";
-    const { client, requests } = await mockApi(context, (request) => request.method === "POST"
-      ? [200, { id: "project-1", credits_charged: 5, frame_cost: 5, estimated_frame_cost: 72 }]
-      : [200, {
-        id: "project-1", name: "Example", status: "complete", created_at: "2026-01-01T00:00:00Z",
-        credits_charged: 5, total_frame_cost: 5, downloads: [{ url, expires_at: "2026-01-02T00:00:00Z" }],
-        error: null, enabled: true, type: video ? "TEXT_TO_VIDEO" : "AI_IMAGE",
-        ...(video ? { download: null, fps: 24, width: 848, height: 480, start_seconds: 0, end_seconds: 3 } : { image_count: 1 }),
-      }]);
-    const updates = [];
-    await streamCreativeTurn(creativeRequest.parse({ prompt: "A forest", mode: kind }),
-      client, new AbortController().signal, (snapshot) => updates.push(snapshot));
-    assert.deepEqual(requests.map(({ method, path }) => [method, path]), [
-      ["POST", video ? "/v1/text-to-video" : "/v1/ai-image-generator"],
-      ["GET", `/v1/${kind}-projects/project-1`],
-    ]);
-    assert.ok(requests.every(({ auth }) => auth === "Bearer test-key"));
-    assert.equal(requests[0].body.style.prompt, "A forest");
-    assert.equal(requests[0].body.model, video ? "ltx-2.5" : "z-image-turbo");
-    assert.equal(requests[0].body[video ? "end_seconds" : "image_count"], video ? 3 : 1);
-    assert.deepEqual(updates.at(-1).media, [{ kind, url }]);
-    assert.equal(updates.at(-1).projectId, "project-1");
-  });
-}
+test("editing references an artifact from the conversation", async () => {
+  const request = creativeRequest.parse({ action: "create", prompt: "Change the background", commandId: crypto.randomUUID(),
+    conversationId: "conversation-1", artifactId: "image-1" });
+  const client = { responses: { async create(payload) {
+    assert.equal(payload.input[0].content[0].text, "Change the background");
+    assert.equal(payload.fal.generation_settings_overrides.preferredModels, undefined);
+    assert.deepEqual(payload.input[0].content[1], { type: "fal.input_artifact", artifact_id: "image-1" });
+    return finished;
+  } } };
+  await streamCreativeTurn(request, client, signal, () => {});
+});
 
-test("surfaces credit errors without retrying the submission", async (context) => {
-  const { client, requests } = await mockApi(context, () => [402, { message: "Insufficient credits" }]);
-  await assert.rejects(
-    streamCreativeTurn(creativeRequest.parse({ prompt: "A forest" }), client, new AbortController().signal, () => {}),
-    (error) => /insufficient credits/.test(creativeError(error)),
-  );
-  assert.equal(requests.length, 1);
+test("approvals and recovery use the existing response instead of creating a new turn", async () => {
+  const calls = [];
+  const client = { responses: {
+    async answer(id, payload) { calls.push([id, payload]); return finished; },
+    async retrieve(id) { calls.push(id); return finished; },
+  } };
+  await streamCreativeTurn(creativeRequest.parse({ action: "answer", responseId: "response-1", inputId: "input-1",
+    commandId: crypto.randomUUID(), answer: { kind: "approval", decision: "approve" } }), client, signal, () => {});
+  await streamCreativeTurn(creativeRequest.parse({ action: "observe", responseId: "response-1" }), client, signal, () => {});
+  assert.deepEqual(calls, [["response-1", { input_request_id: "input-1", answer: { kind: "approval", decision: "approve" } }], "response-1"]);
+});
+
+test("reviewer access fails closed and accepts only the configured login", (context) => {
+  const previous = [process.env.REVIEWER_LOGIN_ID, process.env.REVIEWER_PASSWORD];
+  context.after(() => ["REVIEWER_LOGIN_ID", "REVIEWER_PASSWORD"].forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  delete process.env.REVIEWER_LOGIN_ID;
+  delete process.env.REVIEWER_PASSWORD;
+  const url = "http://localhost:3000/api/agent";
+  assert.equal(protect(new Request(url)).status, 503);
+  process.env.REVIEWER_LOGIN_ID = "reviewer";
+  process.env.REVIEWER_PASSWORD = "test-password";
+  assert.equal(protect(new Request(url)).status, 401);
+  const credentials = Buffer.from("reviewer:test-password").toString("base64");
+  assert.equal(protect(new Request(url, { headers: { Authorization: `Basic ${credentials}` } })), undefined);
 });
