@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { creativeRequest, streamCreativeTurn } from "../lib/agent.ts";
-import { protect } from "../lib/access.ts";
+import { createReviewerSession, protect, sessionCookie } from "../lib/access.ts";
 
 const signal = new AbortController().signal;
 const initial = {
@@ -59,8 +59,9 @@ test("approvals and recovery use the existing response instead of creating a new
 });
 
 test("reviewer access fails closed and accepts only the configured login", (context) => {
-  const previous = [process.env.REVIEWER_LOGIN_ID, process.env.REVIEWER_PASSWORD];
-  context.after(() => ["REVIEWER_LOGIN_ID", "REVIEWER_PASSWORD"].forEach((key, index) => {
+  const names = ["REVIEWER_LOGIN_ID", "REVIEWER_PASSWORD", "REVIEWER_SESSION_SECRET"];
+  const previous = names.map((name) => process.env[name]);
+  context.after(() => names.forEach((key, index) => {
     if (previous[index] === undefined) delete process.env[key];
     else process.env[key] = previous[index];
   }));
@@ -70,7 +71,13 @@ test("reviewer access fails closed and accepts only the configured login", (cont
   assert.equal(protect(new Request(url)).status, 503);
   process.env.REVIEWER_LOGIN_ID = "reviewer";
   process.env.REVIEWER_PASSWORD = "test-password";
+  process.env.REVIEWER_SESSION_SECRET = "test-session-secret";
   assert.equal(protect(new Request(url)).status, 401);
-  const credentials = Buffer.from("reviewer:test-password").toString("base64");
-  assert.equal(protect(new Request(url, { headers: { Authorization: `Basic ${credentials}` } })), undefined);
+  assert.equal(createReviewerSession("reviewer", "wrong"), undefined);
+  const session = createReviewerSession("reviewer", "test-password");
+  const request = (value) => new Request(url, { headers: { Cookie: `${sessionCookie}=${value}` } });
+  assert.equal(protect(request(session)), undefined);
+  assert.equal(protect(request("1." + session.split(".")[1])).status, 401);
+  process.env.REVIEWER_PASSWORD = "different-password";
+  assert.equal(protect(request(session)).status, 401);
 });

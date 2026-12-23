@@ -12,7 +12,9 @@ REVIEWER_LOGIN_ID=reviewer
 REVIEWER_PASSWORD=replace_with_a_strong_unique_password
 ```
 
-Run `npm run dev`, open http://127.0.0.1:3000, and enter the reviewer credentials in your browser’s sign-in dialog. Start with a sample or enter a short image brief. Review any question or approval from fal. Select **Edit this image** on a result to request a specific change. Image generation may use credits. Video belongs to Version 2.
+Run `npm run dev`, open http://127.0.0.1:3000, and enter the reviewer credentials on the sign-in page. Start with a sample or enter a short image brief. Review any question or approval from fal. Select **Edit this image** on a result to request a specific change. Image generation may use credits. Video belongs to Version 2.
+
+The app signs reviewer sessions with `FAL_KEY` by default. Set a separate random `REVIEWER_SESSION_SECRET` if you want login to work independently of the fal key.
 
 ## How it works
 

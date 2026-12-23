@@ -85,7 +85,8 @@ export async function streamCreativeTurn(
 
 export function creativeError(error: unknown) {
   if (error instanceof AgentRequestError) {
-    if (error.status === 401 || error.status === 403) return "fal denied Agent access. Check the assignment key, Agent permissions, and generation settings access.";
+    if (error.status === 401) return "fal could not authenticate FAL_KEY (401). Check the assignment key configured on this server.";
+    if (error.status === 403) return "fal denied access (403). Check Agent permissions, generation settings access, and account status.";
     if (error.status === 402) return "The fal account has insufficient credits.";
     if (error.status === 429) return "fal is rate limiting requests. Check the existing response before retrying.";
   }

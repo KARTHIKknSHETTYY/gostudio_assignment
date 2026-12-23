@@ -1,5 +1,5 @@
 import { createFalClient } from "@fal-ai/client";
-import { protect } from "../../../lib/access";
+import { protect, sameOrigin } from "../../../lib/access";
 import { creativeError, creativeRequest, streamCreativeTurn } from "../../../lib/agent";
 
 export const runtime = "nodejs";
@@ -8,9 +8,7 @@ export const maxDuration = 300;
 export async function POST(request: Request) {
   const denied = protect(request);
   if (denied) return denied;
-  const origin = request.headers.get("origin") ?? "";
-  if (!URL.canParse(origin) || new URL(origin).host !== request.headers.get("host")
-      || request.headers.get("sec-fetch-site") === "cross-site") {
+  if (!sameOrigin(request)) {
     return Response.json({ message: "Open Imagine Studio to submit a request." }, { status: 403 });
   }
 
